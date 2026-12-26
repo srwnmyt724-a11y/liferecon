@@ -1,0 +1,13 @@
+name: LifeRecon
+version: 1.0.0
+main: me.liferecon.LifeRecon
+api-version: '26.3'
+commands:
+  hearts: { description: Show your hearts }
+  withdraw: { description: Turn hearts into items, usage: "/withdraw [amount]" }
+  ls:
+    description: Admin commands
+    usage: "/ls <sethearts|revive|setshard> <player> [value]"
+    permission: liferecon.admin
+permissions:
+  liferecon.admin: { default: op }
