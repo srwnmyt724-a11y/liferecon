@@ -27,6 +27,22 @@ public final class LifeRecon extends JavaPlugin {
     private final Map<UUID, Data> players = new HashMap<>();
     final Set<UUID> eliminated = ConcurrentHashMap.newKeySet();
     Items items;
+    private record Lift(UUID caster, long until) {}
+    private final Map<UUID, Lift> lifted = new HashMap<>();
+
+    void creditLift(Player victim, Player caster) {
+        lifted.put(victim.getUniqueId(), new Lift(caster.getUniqueId(), System.currentTimeMillis() + 10_000));
+    }
+
+    /** The vanilla killer, or the Wind user who launched a player that then fell to death. */
+    Player killerOf(Player victim) {
+        if (victim.getKiller() != null) return victim.getKiller();
+        Lift lift = lifted.get(victim.getUniqueId());
+        var cause = victim.getLastDamageCause();
+        if (lift == null || lift.until() < System.currentTimeMillis() || cause == null
+                || cause.getCause() != org.bukkit.event.entity.EntityDamageEvent.DamageCause.FALL) return null;
+        return Bukkit.getPlayer(lift.caster());
+    }
 
     @Override
     public void onEnable() {
@@ -122,10 +138,24 @@ public final class LifeRecon extends JavaPlugin {
     @Override
     public boolean onCommand(CommandSender sender, Command cmd, String label, String[] args) {
         try {
-            if (cmd.getName().equals("ls")) return admin(sender, args);
+            String name = cmd.getName();
+            if (name.equals("ls")) return admin(sender, args);
+            if (name.equals("reroll") || name.equals("setshard") || name.equals("cooldownreset")) {
+                String[] full = new String[args.length + 1];
+                full[0] = name;
+                System.arraycopy(args, 0, full, 1, args.length);
+                return admin(sender, full);
+            }
+            if (name.equals("reload")) {
+                reloadConfig();
+                items.registerRecipes();
+                msg(sender, "config.yml reloaded.", NamedTextColor.GREEN);
+                return true;
+            }
             if (!(sender instanceof Player p)) return true;
             Data d = data(p);
-            if (cmd.getName().equals("withdraw")) {
+            if (name.equals("info")) { info(p, d); return true; }
+            if (name.equals("withdraw")) {
                 int n = args.length > 0 ? Integer.parseInt(args[0]) : 1;
                 if (n < 1 || n >= d.hearts) { msg(p, "You can't withdraw that many hearts.", NamedTextColor.RED); return true; }
                 d.hearts -= n;
@@ -140,8 +170,76 @@ public final class LifeRecon extends JavaPlugin {
         }
     }
 
+    /** Gives a different random shard at level 1. Works for offline players too. */
+    private void reroll(UUID id) {
+        Data d = players.get(id);
+        d.type = randomType(d.type);
+        d.tier = 1;
+        d.rerolling = false;
+        Player online = Bukkit.getPlayer(id);
+        if (online != null) {
+            items.ensure(online);
+            msg(online, "Your new shard: " + d.type.title, d.type.color);
+        }
+    }
+
+    @Override
+    public List<String> onTabComplete(CommandSender sender, Command cmd, String alias, String[] args) {
+        String name = cmd.getName();
+        if (name.equals("reroll") || name.equals("setshard") || name.equals("cooldownreset")) {
+            String[] full = new String[args.length + 1];
+            full[0] = name;
+            System.arraycopy(args, 0, full, 1, args.length);
+            args = full;
+        } else if (!name.equals("ls")) return List.of();
+        List<String> options = new ArrayList<>();
+        if (args.length == 1) options.addAll(List.of("reroll", "setshard", "sethearts", "revive"));
+        else if (args.length == 2) {
+            players.values().forEach(d -> options.add(d.name));
+            if (args[0].equalsIgnoreCase("reroll") || args[0].equalsIgnoreCase("cooldownreset")) options.add("all");
+        } else if (args[0].equalsIgnoreCase("setshard")) {
+            if (args.length == 3) for (ShardType t : ShardType.values()) options.add(t.name().toLowerCase(Locale.ROOT));
+            if (args.length == 4) options.addAll(List.of("1", "2"));
+        }
+        String typed = args[args.length - 1].toLowerCase(Locale.ROOT);
+        return options.stream().filter(o -> o != null && o.toLowerCase(Locale.ROOT).startsWith(typed)).toList();
+    }
+
+    private void info(Player p, Data d) {
+        if (d.rerolling) { msg(p, "Right click your Reroll Shard to get a new shard.", NamedTextColor.YELLOW); return; }
+        msg(p, "Recon Shard (" + d.type.title + ") level " + d.tier, d.type.color);
+        String text = switch (d.type) {
+            case STRENGTH -> "Permanent Strength. Right click: Weakness to players nearby. You take less damage.";
+            case SPEED -> "Permanent Speed. Right click: Slowness to players nearby. Your boots get Soul Speed.";
+            case FLAME -> "Permanent Fire Resistance. Right click: shoot a fireball. Your sword gets Fire Aspect.";
+            case SNAKE -> "Permanent Speed. Right click: throw a Poison potion.";
+            case WATER -> "Permanent Dolphin's Grace and Water Breathing. Your helmet gets Aqua Affinity.";
+            case WIND -> "Permanent Jump Boost. Right click: launch yourself and players nearby into the air, "
+                    + "only you take no fall damage. Your boots get Feather Falling.";
+        };
+        msg(p, text, NamedTextColor.WHITE);
+        if (d.type == ShardType.WATER) return;
+        long left = Math.max(0, (d.readyAt - System.currentTimeMillis() + 999) / 1000);
+        msg(p, "Cooldown: " + getConfig().getInt("cooldown-seconds.tier" + d.tier) + "s (" 
+                + (left == 0 ? "ready" : left + "s left") + ")", NamedTextColor.GRAY);
+    }
+
     private boolean admin(CommandSender sender, String[] args) {
         if (args.length < 2) return false;
+        if (args[0].equalsIgnoreCase("cooldownreset")) {
+            boolean all = args[1].equalsIgnoreCase("all");
+            var targets = players.values().stream().filter(x -> all || args[1].equalsIgnoreCase(x.name)).toList();
+            targets.forEach(x -> x.readyAt = 0);
+            save();
+            msg(sender, "Cooldown reset for " + targets.size() + " players.", NamedTextColor.GREEN);
+            return true;
+        }
+        if (args[0].equalsIgnoreCase("reroll") && args[1].equalsIgnoreCase("all")) {
+            players.keySet().forEach(this::reroll);
+            save();
+            msg(sender, "Rerolled " + players.size() + " players.", NamedTextColor.GREEN);
+            return true;
+        }
         UUID id = players.entrySet().stream().filter(e -> args[1].equalsIgnoreCase(e.getValue().name))
                 .map(Map.Entry::getKey).findFirst().orElse(null);
         if (id == null) { msg(sender, "Unknown player.", NamedTextColor.RED); return true; }
@@ -155,9 +253,13 @@ public final class LifeRecon extends JavaPlugin {
                 eliminated.remove(id);
                 if (online != null) applyHearts(online);
             }
+            case "reroll" -> reroll(id);
             case "setshard" -> {
                 if (args.length < 3) return false;
-                d.type = ShardType.valueOf(args[2].toUpperCase());
+                int tier = args.length > 3 ? Integer.parseInt(args[3]) : 1;
+                if (tier < 1 || tier > 2) { msg(sender, "Level must be 1 or 2.", NamedTextColor.RED); return true; }
+                d.type = ShardType.valueOf(args[2].toUpperCase(Locale.ROOT));
+                d.tier = tier;
                 d.rerolling = false;
                 if (online != null) items.ensure(online);
             }

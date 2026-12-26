@@ -25,12 +25,15 @@ final class Items {
         original = new NamespacedKey(plugin, "original");
     }
 
+    private boolean textures() { return plugin.getConfig().getBoolean("custom-textures", true); }
+
     private ItemStack make(Material m, String id, Component name) {
         ItemStack it = new ItemStack(m);
         var meta = it.getItemMeta();
         meta.displayName(name.decoration(TextDecoration.ITALIC, false));
         meta.getPersistentDataContainer().set(kind, PersistentDataType.STRING, id);
         if (id.equals("shard") || id.equals("reroll")) meta.setMaxStackSize(1);
+        if (textures()) meta.setItemModel(new NamespacedKey("liferecon", id));
         it.setItemMeta(meta);
         return it;
     }
@@ -45,8 +48,14 @@ final class Items {
     boolean bound(ItemStack it) { return is(it, "shard") || is(it, "reroll"); }
 
     ItemStack shard(ShardType t, int tier) {
-        return make(Material.ECHO_SHARD, "shard",
+        ItemStack it = make(Material.ECHO_SHARD, "shard",
                 Component.text("Recon Shard (" + t.title + ")" + (tier == 2 ? " II" : ""), t.color));
+        if (!textures()) return it;
+        var meta = it.getItemMeta();
+        meta.setItemModel(new NamespacedKey("liferecon",
+                "shard_" + t.name().toLowerCase(java.util.Locale.ROOT) + (tier == 2 ? "_2" : "")));
+        it.setItemMeta(meta);
+        return it;
     }
 
     ItemStack fragment() {
@@ -91,7 +100,13 @@ final class Items {
     /** Adds a temporary shard enchant and remembers the level the item had before. */
     void boost(ItemStack it, Enchantment e, int level) {
         var meta = it.getItemMeta();
-        if (meta.getPersistentDataContainer().has(boost) || meta.getEnchantLevel(e) >= level) return;
+        String current = meta.getPersistentDataContainer().get(boost, PersistentDataType.STRING);
+        if (current != null) {
+            if (current.equals(e.getKey().getKey()) && meta.getEnchantLevel(e) == level) return;
+            strip(it); // left over from a previous shard or level
+            meta = it.getItemMeta();
+        }
+        if (meta.getEnchantLevel(e) >= level) return;
         meta.getPersistentDataContainer().set(boost, PersistentDataType.STRING, e.getKey().getKey());
         meta.getPersistentDataContainer().set(original, PersistentDataType.INTEGER, meta.getEnchantLevel(e));
         meta.addEnchant(e, level, true);

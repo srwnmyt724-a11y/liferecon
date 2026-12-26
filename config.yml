@@ -11,3 +11,4 @@ ability:
   wind-height: 30
   fireball-breaks-blocks: false
 strength-damage-reduction-per-tier: 2.0   # 2.0 = one heart
+custom-textures: true   # false = vanilla look, for players without the resource pack

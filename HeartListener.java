@@ -41,7 +41,7 @@ final class HeartListener implements Listener {
     @EventHandler
     public void onDeath(PlayerDeathEvent e) {
         Player victim = e.getPlayer();
-        Player killer = victim.getKiller();
+        Player killer = plugin.killerOf(victim);
         boolean byPlayer = killer != null && killer != victim;
         if (!byPlayer && !plugin.getConfig().getBoolean("hearts.lose-on-natural-death")) return;
 

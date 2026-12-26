@@ -14,6 +14,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
+import org.bukkit.event.block.CrafterCraftEvent;
 import org.bukkit.event.enchantment.PrepareItemEnchantEvent;
 import org.bukkit.event.entity.*;
 import org.bukkit.event.inventory.*;
@@ -59,7 +60,18 @@ final class ShardListener implements Listener {
                 }
             }
             enchants(p, t, d.tier);
+            // safety net: exactly one shard must exist, whatever happened to it
+            if (!p.isDead() && countBound(p) != 1) items.ensure(p);
         }
+    }
+
+    private int countBound(Player p) {
+        int n = items.bound(p.getItemOnCursor()) ? 1 : 0;
+        for (ItemStack it : p.getInventory().getContents()) if (items.bound(it)) n++;
+        var top = p.getOpenInventory().getTopInventory();
+        if (top.getType() == InventoryType.WORKBENCH)
+            for (ItemStack it : top.getContents()) if (items.bound(it)) n++;
+        return n;
     }
 
     private void enchants(Player p, ShardType t, int tier) {
@@ -73,9 +85,17 @@ final class ShardListener implements Listener {
         if (t == ShardType.FLAME && inv.getItemInMainHand().getType().name().endsWith("_SWORD")) {
             active = inv.getItemInMainHand(); e = Enchantment.FIRE_ASPECT; level = tier + 1;
         }
+        // No temporary enchants while a container, anvil etc. is open, so they can't be kept or combined
+        InventoryType open = p.getOpenInventory().getTopInventory().getType();
+        if (open != InventoryType.CRAFTING && open != InventoryType.CREATIVE) active = null;
         ItemStack[] all = inv.getContents();
         for (ItemStack it : all) if (it != null && !it.equals(active)) items.strip(it);
         if (active != null && !active.isEmpty()) items.boost(active, e, level);
+    }
+
+    @EventHandler
+    public void onOpen(InventoryOpenEvent e) {
+        items.stripAll((Player) e.getPlayer());
     }
 
     @EventHandler
@@ -104,7 +124,10 @@ final class ShardListener implements Listener {
     public void onDeath(PlayerDeathEvent e) {
         e.getDrops().removeIf(items::bound);
         e.getDrops().forEach(items::strip);
-        e.getDrops().add(items.fragment());
+        // If natural deaths are free, they must not give free fragments either
+        Player killer = plugin.killerOf(e.getPlayer());
+        if (plugin.getConfig().getBoolean("hearts.lose-on-natural-death")
+                || (killer != null && killer != e.getPlayer())) e.getDrops().add(items.fragment());
     }
 
     // ---------- abilities ----------
@@ -118,6 +141,9 @@ final class ShardListener implements Listener {
         }
         ItemStack it = e.getItem();
         if (!items.bound(it) || (e.getAction() != Action.RIGHT_CLICK_AIR && e.getAction() != Action.RIGHT_CLICK_BLOCK)) return;
+        // Off-hand shard: don't fire by accident while eating, blocking or placing with the main hand
+        if (e.getHand() == org.bukkit.inventory.EquipmentSlot.OFF_HAND
+                && !p.getInventory().getItemInMainHand().isEmpty()) return;
         e.setCancelled(true);
         var d = plugin.data(p);
         if (items.is(it, "reroll")) {
@@ -161,7 +187,7 @@ final class ShardListener implements Listener {
             case WIND -> {
                 double height = cfg.getDouble("ability.wind-height") * d.tier;
                 noFall.put(p.getUniqueId(), System.currentTimeMillis() + 20_000);
-                near.forEach(o -> lift(o, height));
+                near.forEach(o -> { plugin.creditLift(o, p); lift(o, height); });
                 lift(p, height);
             }
             default -> { }
@@ -321,6 +347,15 @@ final class ShardListener implements Listener {
         else d.rerolling = true;
         plugin.save();
         Bukkit.getScheduler().runTask(plugin, () -> { items.ensure(p); p.updateInventory(); });
+    }
+
+    /** The Crafter block would otherwise skip every check above. */
+    @EventHandler(ignoreCancelled = true)
+    public void onCrafter(CrafterCraftEvent e) {
+        if (ourRecipe(e.getRecipe()) != null) { e.setCancelled(true); return; }
+        if (e.getBlock().getState() instanceof org.bukkit.block.Crafter crafter)
+            for (ItemStack it : crafter.getInventory().getContents())
+                if (items.kindOf(it) != null) { e.setCancelled(true); return; }
     }
 
     @EventHandler
