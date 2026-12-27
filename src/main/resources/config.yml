@@ -1,0 +1,14 @@
+hearts:
+  start: 10
+  max: 20
+  revive: 3
+  lose-on-natural-death: true
+cooldown-seconds: { tier1: 240, tier2: 120 }
+ability:
+  radius: 10
+  debuff-seconds: 10
+  poison-seconds: 10
+  wind-height: 30
+  fireball-breaks-blocks: false
+strength-damage-reduction-per-tier: 2.0   # 2.0 = one heart
+custom-textures: true   # false = vanilla look, for players without the resource pack
